@@ -10,7 +10,7 @@ from . import ActronAirKeypad, CONF_ACTRON_AIR_ESPHOME_ID, actron_air_esphome_ns
 
 DEPENDENCIES = ["actron_air_esphome"]
 
-# C++ enum class for binary sensor IDs
+# C++ enum classes for sensor IDs
 BinarySensorId = actron_air_esphome_ns.enum("BinarySensorId", is_class=True)
 ZoneSensorId = actron_air_esphome_ns.enum("ZoneSensorId", is_class=True)
 
@@ -61,28 +61,16 @@ ZONE_MAP: list[tuple[str, Any]] = [
     (CONF_ZONE_8, ZoneSensorId.ZONE_8),
 ]
 
+# Every key is an optional binary sensor; the schema is built from the maps so
+# a new sensor only has to be added in one place.
+ALL_KEYS: list[str] = (
+    [key for key, _ in SENSOR_MAP] + [key for key, _ in ZONE_MAP] + [CONF_INSIDE]
+)
+
 CONFIG_SCHEMA = cv.Schema(
     {
         cv.GenerateID(CONF_ACTRON_AIR_ESPHOME_ID): cv.use_id(ActronAirKeypad),
-        cv.Optional(CONF_FAN_CONT): binary_sensor.binary_sensor_schema(),
-        cv.Optional(CONF_FAN_HIGH): binary_sensor.binary_sensor_schema(),
-        cv.Optional(CONF_FAN_MID): binary_sensor.binary_sensor_schema(),
-        cv.Optional(CONF_FAN_LOW): binary_sensor.binary_sensor_schema(),
-        cv.Optional(CONF_COOL): binary_sensor.binary_sensor_schema(),
-        cv.Optional(CONF_AUTO_MODE): binary_sensor.binary_sensor_schema(),
-        cv.Optional(CONF_HEAT): binary_sensor.binary_sensor_schema(),
-        cv.Optional(CONF_RUN): binary_sensor.binary_sensor_schema(),
-        cv.Optional(CONF_TIMER): binary_sensor.binary_sensor_schema(),
-        cv.Optional(CONF_SETPOINT): binary_sensor.binary_sensor_schema(),
-        cv.Optional(CONF_ZONE_1): binary_sensor.binary_sensor_schema(),
-        cv.Optional(CONF_ZONE_2): binary_sensor.binary_sensor_schema(),
-        cv.Optional(CONF_ZONE_3): binary_sensor.binary_sensor_schema(),
-        cv.Optional(CONF_ZONE_4): binary_sensor.binary_sensor_schema(),
-        cv.Optional(CONF_ZONE_5): binary_sensor.binary_sensor_schema(),
-        cv.Optional(CONF_ZONE_6): binary_sensor.binary_sensor_schema(),
-        cv.Optional(CONF_ZONE_7): binary_sensor.binary_sensor_schema(),
-        cv.Optional(CONF_ZONE_8): binary_sensor.binary_sensor_schema(),
-        cv.Optional(CONF_INSIDE): binary_sensor.binary_sensor_schema(),
+        **{cv.Optional(key): binary_sensor.binary_sensor_schema() for key in ALL_KEYS},
     }
 )
 

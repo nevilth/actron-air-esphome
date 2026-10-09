@@ -4,9 +4,7 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
-#include <charconv>
 #include <string>
-#include <iostream>
 
 #include "esphome/components/binary_sensor/binary_sensor.h"
 #include "esphome/components/sensor/sensor.h"
@@ -19,18 +17,34 @@
 namespace esphome {
   namespace actron_air_esphome {
 
-    // Protocol timing constants (microseconds)
-    constexpr uint64_t BIT_BOUNDARY_US = 2000;
-    constexpr uint64_t START_CONDITION_US = 80000;
-    constexpr uint64_t PULSE_THRESHOLD_US = 1000;
-    constexpr uint64_t FRAME_TIMEOUT_US = 50000;
-    constexpr uint64_t DEBOUNCE_US = 250; 
     // Protocol frame size (40 bits per frame)
-
-    
     constexpr std::size_t NPULSE = 40;
 
-    //Error Codes
+    // Protocol timing constants (microseconds)
+    constexpr uint64_t BIT_BOUNDARY_US = 2000;     // longest gap allowed between two bits
+    constexpr uint64_t START_CONDITION_US = 80000; // idle time that marks the start of a frame
+    constexpr uint64_t PULSE_THRESHOLD_US = 1000;  // shorter than this = logic 1
+    constexpr uint64_t DEBOUNCE_US = 250;
+    // Longest a legitimate frame can take is NPULSE bits at BIT_BOUNDARY_US each
+    // (80ms). The previous value of 50ms could reject frames made mostly of long
+    // pulses, so allow the full length plus a small margin.
+    constexpr uint64_t FRAME_TIMEOUT_US = NPULSE * BIT_BOUNDARY_US + 5000;
+
+    // A changed frame must be seen this many times in a row before it is
+    // accepted, so a single corrupted frame cannot publish wrong states.
+    // Set to 1 to accept every frame immediately (the old behaviour).
+    constexpr uint8_t REQUIRED_MATCHING_FRAMES = 2;
+
+    // Signal-loss detection (milliseconds)
+    constexpr uint32_t SIGNAL_TIMEOUT_MS = 10000;
+    constexpr uint32_t SIGNAL_CHECK_INTERVAL_MS = 5000;
+
+    // Setpoint values outside this range are treated as "not a temperature"
+    // (timer values, error codes, partial displays) and are not published.
+    constexpr float SETPOINT_MIN_C = 5.0f;
+    constexpr float SETPOINT_MAX_C = 40.0f;
+
+    // Error codes
     constexpr uint8_t ERROR_NONE = 0;
     constexpr uint8_t ERROR_BIT_BOUNDARY = 1;
     constexpr uint8_t ERROR_FRAME_TIMEOUT = 2;
@@ -53,7 +67,7 @@ namespace esphome {
       FAN_MID = 10,
       FAN_LOW = 11,
 
-      // Zone indicators (1-7)
+      // Zone indicators (1-8)
       ZONE_1 = 21,
       ZONE_2 = 14,
       ZONE_3 = 12,
@@ -111,13 +125,13 @@ namespace esphome {
       TIMER,
       SETPOINT,
       COUNT,
-     };
+    };
 
     // Number of binary sensors
     constexpr std::size_t BINARY_SENSOR_COUNT =
         static_cast<std::size_t>(BinarySensorId::COUNT);
 
-            // Binary sensor identifiers for array indexing
+    // Zone sensor identifiers for array indexing
     enum class ZoneSensorId : uint8_t {
       ZONE_1,
       ZONE_2,
@@ -128,9 +142,9 @@ namespace esphome {
       ZONE_7,
       ZONE_8,
       COUNT,
-     };
+    };
 
-    // Number of binary sensors
+    // Number of zone sensors
     constexpr std::size_t ZONE_SENSOR_COUNT =
         static_cast<std::size_t>(ZoneSensorId::COUNT);
 
@@ -145,14 +159,15 @@ namespace esphome {
         void dump_config() override;
         float get_setup_priority() const override { return setup_priority::IO; }
 
-        void set_pin(GPIOPin *pin) { pin_ = pin; }
+        // Must be a pin on the ESP itself (an interrupt is attached to it).
+        void set_pin(InternalGPIOPin *pin) { pin_ = pin; }
 
         // Sensor setters
         void set_setpoint_temp_sensor(sensor::Sensor *s) { setpoint_temp_ = s; }
         void set_error_count_sensor(sensor::Sensor *s) { error_count_sensor_ = s; }
         void set_status_count_sensor(sensor::Sensor *s) { status_count_sensor_ = s; }
         void set_bit_string_sensor(text_sensor::TextSensor *s) { bit_string_ = s; }
-        void set_lcd_string_sensor(text_sensor::TextSensor *s) { lcd_string_ = s; }       
+        void set_lcd_string_sensor(text_sensor::TextSensor *s) { lcd_string_ = s; }
         void set_binary_sensor(BinarySensorId id, binary_sensor::BinarySensor *s) {
           binary_sensors_[static_cast<std::size_t>(id)] = s;
         }
@@ -163,16 +178,18 @@ namespace esphome {
 
       private:
         static void IRAM_ATTR handle_interrupt(ActronAirKeypad *arg);
-        void process_frame();
+        void check_signal_();
         std::string get_display_string() const;
-        float get_setpoint_value(std::string display_string) const;
+        /// Returns the displayed number, or NAN if the display is not a
+        /// plausible temperature.
+        float get_setpoint_value(const std::string &display_string) const;
         static char decode_digit(uint8_t segment_bits);
 
         bool get_pulse(LedIndex idx) const {
           return (pulses_ >> static_cast<std::size_t>(idx)) & 1;
         }
 
-        GPIOPin *pin_{nullptr};
+        InternalGPIOPin *pin_{nullptr};
 
         // Sensors
         sensor::Sensor *setpoint_temp_{nullptr};
@@ -187,20 +204,24 @@ namespace esphome {
         binary_sensor::BinarySensor *inside_{nullptr};
 
         // Protocol state (main loop only)
-        uint64_t pulses_{0};  // Snapshot for sensor publishing
-        bool has_new_data_{false};
+        uint64_t pulses_{0};        // Last accepted frame, used for publishing
+        bool have_frame_{false};    // True once a first frame has been accepted
+        uint64_t candidate_{0};     // Changed frame waiting to be confirmed
+        uint8_t match_count_{0};    // Times candidate_ has been seen in a row
         uint32_t status_count_{0};
-        bool inside_temp_{false}; // Temporary variable to track inside state based on setpoint and decimal point.
+        bool inside_temp_{false};   // Display is showing inside temperature, not the setpoint
+        uint32_t last_frame_ms_{0}; // millis() of the last complete frame
+        bool signal_lost_{false};
 
         // ISR-only state (not shared)
         uint64_t last_intr_us_{0};
-        uint64_t frame_start_us_{0}; //time of start bit of current frame - used for timeout detection
-        uint64_t local_pulse_bits_{0};  // Staging buffer - only ISR writes
-        uint8_t local_num_pulses_{0}; // Staging buffer for pulse count - only ISR writes
+        uint64_t frame_start_us_{0};   // Time of start bit of current frame - used for timeout detection
+        uint64_t local_pulse_bits_{0}; // Staging buffer - only ISR writes
+        uint8_t local_num_pulses_{0};  // Staging buffer for pulse count - only ISR writes
         bool in_frame_{false};
 
         // Atomic shared state (ISR writes, loop reads)
-        std::atomic<uint64_t> pulse_bits_{0};     // Bitmap: bit N = pulse N value
+        std::atomic<uint64_t> pulse_bits_{0}; // Bitmap: bit N = pulse N value
         std::atomic<uint8_t> num_pulses_{0};
         std::atomic<uint32_t> error_count_{0};
         std::atomic<bool> signal_main_loop_{false};

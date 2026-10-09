@@ -17,6 +17,14 @@ substitutions:
   esp32_variant: "esp32c3"
   encryption_key: ""
 
+  log_level: "INFO"            # use DEBUG while troubleshooting
+  wifi_output_power: "8.5dB"   # low value suits C3 SuperMini boards; raise for others (max 20.5dB)
+
+  # Git ref (tag, branch or commit) of the actron_air_esphome component.
+  # Set this to a tag or commit hash for reproducible builds.
+  component_ref: "main"
+
+
   # GPIO Configuration
   gpio_status_pin: "GPIO0"     # Pin for the status signal (from power line)
   gpio_i2c_sda: "GPIO10"       # I2C SDA pin
@@ -26,7 +34,7 @@ substitutions:
   # MCP23017 I2C address (default 0x20, change if you have other I2C devices or a different address)
   mcp23017_address: "0x20"
   
-  # pin numbers values for button presses
+  # MCP23017 pin numbers for button presses
   pin_power: "15"
   pin_mode: "14"
   pin_fan: "13"
@@ -36,7 +44,7 @@ substitutions:
   pin_timer_up: "9"
   pin_timer_down: "8"
 
-  # Zone pin numbers 
+   # MCP23017 pin numbers for zones
   pin_zone_1: "7"
   pin_zone_2: "6"
   pin_zone_3: "5"
@@ -46,34 +54,38 @@ substitutions:
   pin_zone_7: "1"
   pin_zone_8: "0"
 
-# Names for button presses
+  # Entity names for buttons (spaces are fine)
   name_power: "Power"
   name_mode: "Mode"
   name_fan: "Fan"
-  name_temp_up: "Temp_Up"
-  name_temp_down: "Temp_Down"
+  name_temp_up: "Temp Up"
+  name_temp_down: "Temp Down"
   name_timer: "Timer"
-  name_timer_up: "Timer_Up"
-  name_timer_down: "Timer_Down"
+  name_timer_up: "Timer Up"
+  name_timer_down: "Timer Down"
 
-  # Names for Zones  
-  name_zone_1: "Zone_1"
-  name_zone_2: "Zone_2"
-  name_zone_3: "Zone_3"
-  name_zone_4: "Zone_4"
-  name_zone_5: "Zone_5"
-  name_zone_6: "Zone_6"
-  name_zone_7: "Zone_7"
-  name_zone_8: "Zone_8"
+  # Entity names for zones (used for both the switch and the status sensor)  
+  name_zone_1: "Zone 1"
+  name_zone_2: "Zone 2"
+  name_zone_3: "Zone 3"
+  name_zone_4: "Zone 4"
+  name_zone_5: "Zone 5"
+  name_zone_6: "Zone 6"
+  name_zone_7: "Zone 7"
+  name_zone_8: "Zone 8"
 
+# To hide zones you don't have, remove their switches in your own config:
 #switch:
 #  - id: !remove zone_6_switch
 #  - id: !remove zone_7_switch
 #  - id: !remove zone_8_switch
-
-#  - id: !remove zone_6
-#  - id: !remove zone_7
-#  - id: !remove zone_8  
+#
+# The zone status binary sensors (zone_6 etc.) are keys of a single platform
+# entry and cannot be removed with !remove; disable them in Home Assistant instead.
+#
+# If you have no SHT4x fitted:
+#sensor:
+#  - id: !remove sht4x_sensor
 
 esphome:
   name: "${esphome_name}"
@@ -83,38 +95,43 @@ esphome:
   min_version: 2025.11.0
   name_add_mac_suffix: false
   on_boot:
+    # Runs before the I2C bus (1000) and MCP23017 (900) are set up, so the chip
+    # is in a known state when ESPHome configures it. The reset must NOT be
+    # pulsed later than that, or the MCP23017 pin directions would be wiped.
     - priority: 1200
       then:
         - lambda: |-
-            // Reset MCP23017 on boot to ensure known state (if reset pin is connected)
-            id(reset_mcp23017)->turn_on();
-            delay(100); // Hold for 100ms
-            id(reset_mcp23017)->turn_off();
-            delay(100); // Wait for MCP23017 to initialize
-    - priority: 600 # Wait for components to initialize before running boot sequence
-      then:
-        - output.turn_off: Output_${name_power}_${pin_power} # Ensure power is off on boot
-        - output.turn_off: Output_${name_mode}_${pin_mode} # Ensure mode is off on boot
-        - output.turn_off: Output_${name_fan}_${pin_fan} # Ensure fan is off on boot
-        - output.turn_off: Output_${name_temp_up}_${pin_temp_up} # Ensure temp up is off on boot
-        - output.turn_off: Output_${name_temp_down}_${pin_temp_down} # Ensure temp down is off on boot
-        - output.turn_off: Output_${name_timer}_${pin_timer} # Ensure timer is off on boot
-        - output.turn_off: Output_${name_timer_up}_${pin_timer_up} # Ensure timer up is off on boot
-        - output.turn_off: Output_${name_timer_down}_${pin_timer_down} # Ensure timer down is off on boot
-        - output.turn_off: Output_${name_zone_1}_${pin_zone_1} # Ensure zone 1 is off on boot
-        - output.turn_off: Output_${name_zone_2}_${pin_zone_2} # Ensure zone 2 is off on boot
-        - output.turn_off: Output_${name_zone_3}_${pin_zone_3} # Ensure zone 3 is off on boot
-        - output.turn_off: Output_${name_zone_4}_${pin_zone_4} # Ensure zone 4 is off on boot
-        - output.turn_off: Output_${name_zone_5}_${pin_zone_5} # Ensure zone 5 is off on boot
-        - output.turn_off: Output_${name_zone_6}_${pin_zone_6} # Ensure zone 6 is off on boot
-        - output.turn_off: Output_${name_zone_7}_${pin_zone_7} # Ensure zone 7 is off on boot
-        - output.turn_off: Output_${name_zone_8}_${pin_zone_8} # Ensure zone 8 is off on boot
-        - output.turn_off: reset_mcp23017 # Ensure reset pin is off (high) on boot
+            // The output component is not set up yet at this priority, so
+            // configure the pin now. The normal setup later repeats this harmlessly.
+            id(reset_mcp23017)->setup();
+            id(reset_mcp23017)->turn_on();   // inverted: drives reset low
+            delay(10);
+            id(reset_mcp23017)->turn_off();  // release reset
+            delay(10);
+#    - priority: 600 # Wait for components to initialize before running boot sequence
+#      then:
+#        - output.turn_off: Output_${name_power}_${pin_power} # Ensure power is off on boot
+#        - output.turn_off: Output_${name_mode}_${pin_mode} # Ensure mode is off on boot
+#        - output.turn_off: Output_${name_fan}_${pin_fan} # Ensure fan is off on boot
+#        - output.turn_off: Output_${name_temp_up}_${pin_temp_up} # Ensure temp up is off on boot
+#        - output.turn_off: Output_${name_temp_down}_${pin_temp_down} # Ensure temp down is off on boot
+#        - output.turn_off: Output_${name_timer}_${pin_timer} # Ensure timer is off on boot
+#        - output.turn_off: Output_${name_timer_up}_${pin_timer_up} # Ensure timer up is off on boot
+#        - output.turn_off: Output_${name_timer_down}_${pin_timer_down} # Ensure timer down is off on boot
+#        - output.turn_off: Output_${name_zone_1}_${pin_zone_1} # Ensure zone 1 is off on boot
+#        - output.turn_off: Output_${name_zone_2}_${pin_zone_2} # Ensure zone 2 is off on boot
+#        - output.turn_off: Output_${name_zone_3}_${pin_zone_3} # Ensure zone 3 is off on boot
+#        - output.turn_off: Output_${name_zone_4}_${pin_zone_4} # Ensure zone 4 is off on boot
+#        - output.turn_off: Output_${name_zone_5}_${pin_zone_5} # Ensure zone 5 is off on boot
+#        - output.turn_off: Output_${name_zone_6}_${pin_zone_6} # Ensure zone 6 is off on boot
+#        - output.turn_off: Output_${name_zone_7}_${pin_zone_7} # Ensure zone 7 is off on boot
+#        - output.turn_off: Output_${name_zone_8}_${pin_zone_8} # Ensure zone 8 is off on boot
+#        - output.turn_off: reset_mcp23017 # Ensure reset pin is off (high) on boot
       
 wifi:
   ssid: !secret wifi_ssid
   password: !secret wifi_password
-  output_power: 8.5dB
+  output_power: ${wifi_output_power}
   enable_btm: True
   enable_rrm: True
   post_connect_roaming: True
@@ -129,7 +146,7 @@ esp32:
 
 logger:
 #  baud_rate: 0 # Disable logging over UART
-  level: DEBUG
+  level: ${log_level}
 
 api:
   encryption:
@@ -138,7 +155,8 @@ api:
 ota:
   - platform: esphome
 
-# Enable auto-discovery in Home Assistant
+# Extra mDNS service for tools that look for Actron keypads.
+# (Home Assistant discovery already works through the native API.)
 mdns:
   services:
     - service: "_actron_air"
@@ -146,7 +164,7 @@ mdns:
       port: 6053
       txt:
         version: "1.0.0"
-        name: "my-aircon"
+        name: "${esphome_name}"
 
 ######################################################
 ######################################################
@@ -173,9 +191,8 @@ globals:
   - id: prev_mode
     type: std::string
     initial_value: '"Unset"'
-  - id: output_name
-    type: std::string
-    initial_value: '"Unset"'
+  # Output currently being pressed. Only written inside the queued "press"
+  # script, so only one press ever uses it at a time.
   - id: output_id
     type: 'gpio::GPIOBinaryOutput*'
     restore_value: no
@@ -190,8 +207,8 @@ output:
         input: false
         output: true
   - platform: gpio
-    id: Output_${name_power}_${pin_power}
-    pin: 
+    id: out_power
+    pin:
       mcp23xxx: "mcp23017_hub"
       number: ${pin_power}
       inverted: true
@@ -199,138 +216,138 @@ output:
         input: false
         output: true
   - platform: gpio
-    id: Output_${name_mode}_${pin_mode}
+    id: out_mode
     pin:
       mcp23xxx: "mcp23017_hub"
       number: ${pin_mode}
       inverted: true
-      mode: 
+      mode:
         input: false
         output: true
   - platform: gpio
-    id: Output_${name_fan}_${pin_fan}
+    id: out_fan
     pin:
       mcp23xxx: "mcp23017_hub"
       number: ${pin_fan}
       inverted: true
-      mode: 
+      mode:
         input: false
         output: true
   - platform: gpio
-    id: Output_${name_temp_up}_${pin_temp_up}
+    id: out_temp_up
     pin:
       mcp23xxx: "mcp23017_hub"
       number: ${pin_temp_up}
       inverted: true
-      mode: 
+      mode:
         input: false
         output: true
   - platform: gpio
-    id: Output_${name_temp_down}_${pin_temp_down}
+    id: out_temp_down
     pin:
       mcp23xxx: "mcp23017_hub"
       number: ${pin_temp_down}
       inverted: true
-      mode: 
+      mode:
         input: false
         output: true
   - platform: gpio
-    id: Output_${name_timer}_${pin_timer}
+    id: out_timer
     pin:
       mcp23xxx: "mcp23017_hub"
       number: ${pin_timer}
       inverted: true
-      mode: 
+      mode:
         input: false
         output: true
   - platform: gpio
-    id: Output_${name_timer_up}_${pin_timer_up}
+    id: out_timer_up
     pin:
       mcp23xxx: "mcp23017_hub"
       number: ${pin_timer_up}
       inverted: true
-      mode: 
+      mode:
         input: false
         output: true
   - platform: gpio
-    id: Output_${name_timer_down}_${pin_timer_down}
+    id: out_timer_down
     pin:
       mcp23xxx: "mcp23017_hub"
       number: ${pin_timer_down}
       inverted: true
-      mode: 
+      mode:
         input: false
         output: true
   - platform: gpio
-    id: Output_${name_zone_1}_${pin_zone_1}
+    id: out_zone_1
     pin:
       mcp23xxx: "mcp23017_hub"
       number: ${pin_zone_1}
       inverted: true
-      mode: 
+      mode:
         input: false
         output: true
   - platform: gpio
-    id: Output_${name_zone_2}_${pin_zone_2}
+    id: out_zone_2
     pin:
       mcp23xxx: "mcp23017_hub"
       number: ${pin_zone_2}
       inverted: true
-      mode: 
+      mode:
         input: false
         output: true
   - platform: gpio
-    id: Output_${name_zone_3}_${pin_zone_3}
+    id: out_zone_3
     pin:
       mcp23xxx: "mcp23017_hub"
       number: ${pin_zone_3}
       inverted: true
-      mode: 
+      mode:
         input: false
         output: true
   - platform: gpio
-    id: Output_${name_zone_4}_${pin_zone_4}
+    id: out_zone_4
     pin:
       mcp23xxx: "mcp23017_hub"
       number: ${pin_zone_4}
       inverted: true
-      mode: 
+      mode:
         input: false
         output: true
   - platform: gpio
-    id: Output_${name_zone_5}_${pin_zone_5}
+    id: out_zone_5
     pin:
       mcp23xxx: "mcp23017_hub"
       number: ${pin_zone_5}
       inverted: true
-      mode: 
+      mode:
         input: false
         output: true
   - platform: gpio
-    id: Output_${name_zone_6}_${pin_zone_6}
+    id: out_zone_6
     pin:
       mcp23xxx: "mcp23017_hub"
       number: ${pin_zone_6}
       inverted: true
-      mode: 
+      mode:
         input: false
         output: true
   - platform: gpio
-    id: Output_${name_zone_7}_${pin_zone_7}
+    id: out_zone_7
     pin:
       mcp23xxx: "mcp23017_hub"
       number: ${pin_zone_7}
       inverted: true
-      mode: 
+      mode:
         input: false
         output: true
   - platform: gpio
-    id: Output_${name_zone_8}_${pin_zone_8}
+    id: out_zone_8
     pin:
-      mcp23xxx:  "mcp23017_hub"
+      mcp23xxx: "mcp23017_hub"
       number: ${pin_zone_8}
       inverted: true
-      mode: 
+      mode:
         input: false
         output: true
 
@@ -350,87 +367,143 @@ number:
     restore_value: false
     disabled_by_default: true
 
+# All keypad presses go through this script. "queued" mode means presses run
+# strictly one after another, each followed by a 1s settle time.
+#
+#   idx   which button to press:
+#           0 power, 1 mode, 2 fan, 3 temp up, 4 temp down,
+#           5 timer, 6 timer up, 7 timer down, 8-15 zones 1-8
+#   label text for the log
+#   want  -1 = always press (momentary buttons)
+#          1 = press only if the power/zone is currently OFF
+#          0 = press only if the power/zone is currently ON
+#         The state is checked when the press runs, so repeated or queued
+#         commands cannot toggle the unit back the wrong way.
+script:
+  - id: press
+    mode: queued
+    max_runs: 20
+    parameters:
+      idx: int
+      label: string
+      want: int
+    then:
+      - if:
+          condition:
+            lambda: |-
+              if (idx < 0 || idx > 15) return false;
+              if (want < 0) return true;
+              bool current;
+              switch (idx) {
+                case 0:  current = id(power).state;  break;
+                case 8:  current = id(zone_1).state; break;
+                case 9:  current = id(zone_2).state; break;
+                case 10: current = id(zone_3).state; break;
+                case 11: current = id(zone_4).state; break;
+                case 12: current = id(zone_5).state; break;
+                case 13: current = id(zone_6).state; break;
+                case 14: current = id(zone_7).state; break;
+                case 15: current = id(zone_8).state; break;
+                default: return true;
+              }
+              return current != (want == 1);
+          then:
+            - logger.log:
+                format: "Button %s pressed"
+                args: ['label.c_str()']
+                level: INFO
+            - lambda: |-
+                static gpio::GPIOBinaryOutput *const outs[] = {
+                  id(out_power), id(out_mode), id(out_fan),
+                  id(out_temp_up), id(out_temp_down),
+                  id(out_timer), id(out_timer_up), id(out_timer_down),
+                  id(out_zone_1), id(out_zone_2), id(out_zone_3), id(out_zone_4),
+                  id(out_zone_5), id(out_zone_6), id(out_zone_7), id(out_zone_8)
+                };
+                id(output_id) = outs[idx];
+                id(output_id)->turn_on();
+            - delay: !lambda 'return id(button_set_time).state;'
+            - lambda: |-
+                id(output_id)->turn_off();
+            - delay: 1000ms
+          else:
+            - logger.log:
+                format: "Button %s skipped, already in requested state"
+                args: ['label.c_str()']
+                level: INFO
+
+
 # Button controls
 button:
   - platform: template
-    name: "Press"
-    id: press_button
-    internal: true
-    icon: mdi:power
-    on_press:
-      - logger.log: 
-          format: "Button %s Pressed"
-          args: [id(output_name).c_str()]
-          level: INFO
-      - lambda: |-
-          id(output_id)->turn_on();
-      - delay: !lambda 'return id(button_set_time).state;'
-      - lambda: |-
-          id(output_id)->turn_off();
-      - delay: 1000ms
-
-  - platform: template
-    name: "Fan"
+    name: "${name_fan}"
     icon: mdi:fan
     on_press:
-      - lambda: |-
-          id(output_id)=id(Output_${name_fan}_${pin_fan});
-          id(output_name) = "${name_fan}";
-          id(press_button).press();
+      - script.execute:
+          id: press
+          idx: 2
+          label: "${name_fan}"
+          want: -1
 
   - platform: template
-    name: "Mode"
+    name: "${name_mode}"
     icon: mdi:air-conditioner
     on_press:
-      - lambda: |-
-          id(output_id)=id(Output_${name_mode}_${pin_mode});
-          id(output_name) = "${name_mode}";
-          id(press_button).press();
+      - script.execute:
+          id: press
+          idx: 1
+          label: "${name_mode}"
+          want: -1
 
   - platform: template
-    name: "Temp Up"
+    name: "${name_temp_up}"
     icon: mdi:thermometer-plus
     on_press:
-      - lambda: |-
-          id(output_id)=id(Output_${name_temp_up}_${pin_temp_up});
-          id(output_name) = "${name_temp_up}";
-          id(press_button).press();
+      - script.execute:
+          id: press
+          idx: 3
+          label: "${name_temp_up}"
+          want: -1
 
   - platform: template
-    name: "Temp Down"
+    name: "${name_temp_down}"
     icon: mdi:thermometer-minus
     on_press:
-      - lambda: |-
-          id(output_id)=id(Output_${name_temp_down}_${pin_temp_down});
-          id(output_name) = "${name_temp_down}";
-          id(press_button).press();
+      - script.execute:
+          id: press
+          idx: 4
+          label: "${name_temp_down}"
+          want: -1
 
   - platform: template
-    name: "Timer"
+    name: "${name_timer}"
     icon: mdi:timer
     on_press:
-      - lambda: |-
-          id(output_id)=id(Output_${name_timer}_${pin_timer});
-          id(output_name) = "${name_timer}";  
-          id(press_button).press();
+      - script.execute:
+          id: press
+          idx: 5
+          label: "${name_timer}"
+          want: -1
 
   - platform: template
-    name: "Timer Up"
+    name: "${name_timer_up}"
     icon: mdi:timer-plus
     on_press:
-      - lambda: |-
-          id(output_id)=id(Output_${name_timer_up}_${pin_timer_up});
-          id(output_name) = "${name_timer_up}";
-          id(press_button).press();
+      - script.execute:
+          id: press
+          idx: 6
+          label: "${name_timer_up}"
+          want: -1
 
   - platform: template
-    name: "Timer Down"
+    name: "${name_timer_down}"
     icon: mdi:timer-minus
     on_press:
-      - lambda: |-
-          id(output_id)=id(Output_${name_timer_down}_${pin_timer_down});
-          id(output_name) = "${name_timer_down}";
-          id(press_button).press();
+      - script.execute:
+          id: press
+          idx: 7
+          label: "${name_timer_down}"
+          want: -1
 
   - platform: restart
     name: "Restart"
@@ -441,7 +514,7 @@ button:
     disabled_by_default: true
 
   - platform: safe_mode
-    name: "Restart (Safe Mode)" 
+    name: "Restart (Safe Mode)"
     disabled_by_default: true
   
 # Power and zone control switches
@@ -449,169 +522,188 @@ switch:
   - platform: template
     icon: mdi:power
     id: power
-    name: "Power"
+    name: "${name_power}"
     restore_mode: DISABLED
     turn_on_action:
-      - lambda: |-
-          id(output_id)=id(Output_${name_power}_${pin_power});
-          id(output_name) = "${name_power} ON";
-          id(press_button).press();
+      - script.execute:
+          id: press
+          idx: 0
+          label: "${name_power} ON"
+          want: 1
     turn_off_action:
-      - lambda: |-
-          id(output_id)=id(Output_${name_power}_${pin_power});
-          id(output_name) = "${name_power} OFF";
-          id(press_button).press();
+      - script.execute:
+          id: press
+          idx: 0
+          label: "${name_power} OFF"
+          want: 0
     lambda: |-
-      return (id(cool).state or id(auto_mode).state or id(heat).state or id(fan_cont).state or id(fan_high).state or id(fan_mid).state or id(fan_low).state);
+      return (id(cool).state || id(auto_mode).state || id(heat).state ||
+              id(fan_cont).state || id(fan_high).state || id(fan_mid).state || id(fan_low).state);
 
   - platform: template
     id: zone_1_switch
-    name: "Zone 1"
+    name: "${name_zone_1}"
     icon: mdi:air-conditioner
     restore_mode: DISABLED
     turn_on_action:
-      - lambda: |-
-          id(output_id)=id(Output_${name_zone_1}_${pin_zone_1});
-          id(output_name) = "${name_zone_1} ON";
-          id(press_button).press();
+      - script.execute:
+          id: press
+          idx: 8
+          label: "${name_zone_1} ON"
+          want: 1
     turn_off_action:
-      - lambda: |-
-          id(output_id)=id(Output_${name_zone_1}_${pin_zone_1});
-          id(output_name) = "${name_zone_1} OFF";
-          id(press_button).press();
+      - script.execute:
+          id: press
+          idx: 8
+          label: "${name_zone_1} OFF"
+          want: 0
     lambda: return id(zone_1).state;
 
   - platform: template
     id: zone_2_switch
-    name: "Zone 2"
+    name: "${name_zone_2}"
     icon: mdi:air-conditioner
     restore_mode: DISABLED
     turn_on_action:
-      - lambda: |-
-          id(output_id)=id(Output_${name_zone_2}_${pin_zone_2});
-          id(output_name) = "${name_zone_2} ON";
-          id(press_button).press();
+      - script.execute:
+          id: press
+          idx: 9
+          label: "${name_zone_2} ON"
+          want: 1
     turn_off_action:
-      - lambda: |-
-          id(output_id)=id(Output_${name_zone_2}_${pin_zone_2});
-          id(output_name) = "${name_zone_2} OFF";
-          id(press_button).press();
+      - script.execute:
+          id: press
+          idx: 9
+          label: "${name_zone_2} OFF"
+          want: 0
     lambda: return id(zone_2).state;
 
   - platform: template
     id: zone_3_switch
-    name: "Zone 3"
+    name: "${name_zone_3}"
     icon: mdi:air-conditioner
     restore_mode: DISABLED
     turn_on_action:
-      - lambda: |-
-          id(output_id)=id(Output_${name_zone_3}_${pin_zone_3});
-          id(output_name) = "${name_zone_3} ON";
-          id(press_button).press();
+      - script.execute:
+          id: press
+          idx: 10
+          label: "${name_zone_3} ON"
+          want: 1
     turn_off_action:
-      - lambda: |-
-          id(output_id)=id(Output_${name_zone_3}_${pin_zone_3});
-          id(output_name) = "${name_zone_3} OFF";
-          id(press_button).press();
+      - script.execute:
+          id: press
+          idx: 10
+          label: "${name_zone_3} OFF"
+          want: 0
     lambda: return id(zone_3).state;
 
   - platform: template
     id: zone_4_switch
-    name: "Zone 4"
+    name: "${name_zone_4}"
     icon: mdi:air-conditioner
     restore_mode: DISABLED
     turn_on_action:
-      - lambda: |-
-          id(output_id)=id(Output_${name_zone_4}_${pin_zone_4});
-          id(output_name) = "${name_zone_4} ON";
-          id(press_button).press();
+      - script.execute:
+          id: press
+          idx: 11
+          label: "${name_zone_4} ON"
+          want: 1
     turn_off_action:
-      - lambda: |-
-          id(output_id)=id(Output_${name_zone_4}_${pin_zone_4});
-          id(output_name) = "${name_zone_4} OFF";
-          id(press_button).press();
+      - script.execute:
+          id: press
+          idx: 11
+          label: "${name_zone_4} OFF"
+          want: 0
     lambda: return id(zone_4).state;
 
   - platform: template
     id: zone_5_switch
-    name: "Zone 5"
+    name: "${name_zone_5}"
     icon: mdi:air-conditioner
     restore_mode: DISABLED
     turn_on_action:
-      - lambda: |-
-          id(output_id)=id(Output_${name_zone_5}_${pin_zone_5});
-          id(output_name) = "${name_zone_5} ON";
-          id(press_button).press();
+      - script.execute:
+          id: press
+          idx: 12
+          label: "${name_zone_5} ON"
+          want: 1
     turn_off_action:
-      - lambda: |-
-          id(output_id)=id(Output_${name_zone_5}_${pin_zone_5});
-          id(output_name) = "${name_zone_5} OFF";
-          id(press_button).press();
+      - script.execute:
+          id: press
+          idx: 12
+          label: "${name_zone_5} OFF"
+          want: 0
     lambda: return id(zone_5).state;
 
   - platform: template
     id: zone_6_switch
-    name: "Zone 6"
+    name: "${name_zone_6}"
     icon: mdi:air-conditioner
     restore_mode: DISABLED
     turn_on_action:
-      - lambda: |-
-          id(output_id)=id(Output_${name_zone_6}_${pin_zone_6});
-          id(output_name) = "${name_zone_6} ON";
-          id(press_button).press();
+      - script.execute:
+          id: press
+          idx: 13
+          label: "${name_zone_6} ON"
+          want: 1
     turn_off_action:
-      - lambda: |-
-          id(output_id)=id(Output_${name_zone_6}_${pin_zone_6});
-          id(output_name) = "${name_zone_6} OFF"; 
-          id(press_button).press();
+      - script.execute:
+          id: press
+          idx: 13
+          label: "${name_zone_6} OFF"
+          want: 0
     lambda: return id(zone_6).state;
 
   - platform: template
     id: zone_7_switch
-    name: "Zone 7"
+    name: "${name_zone_7}"
     icon: mdi:air-conditioner
     restore_mode: DISABLED
     turn_on_action:
-      - lambda: |-
-          id(output_id)=id(Output_${name_zone_7}_${pin_zone_7});
-          id(output_name) = "${name_zone_7} ON";
-          id(press_button).press();
+      - script.execute:
+          id: press
+          idx: 14
+          label: "${name_zone_7} ON"
+          want: 1
     turn_off_action:
-      - lambda: |-
-          id(output_id)=id(Output_${name_zone_7}_${pin_zone_7});
-          id(output_name) = "${name_zone_7} OFF";
-          id(press_button).press();
+      - script.execute:
+          id: press
+          idx: 14
+          label: "${name_zone_7} OFF"
+          want: 0
     lambda: return id(zone_7).state;
 
   - platform: template
     id: zone_8_switch
-    name: "Zone 8"
+    name: "${name_zone_8}"
     icon: mdi:air-conditioner
     restore_mode: DISABLED
     turn_on_action:
-      - lambda: |-
-          id(output_id)=id(Output_${name_zone_8}_${pin_zone_8});
-          id(output_name) = "${name_zone_8} ON";
-          id(press_button).press();
+      - script.execute:
+          id: press
+          idx: 15
+          label: "${name_zone_8} ON"
+          want: 1
     turn_off_action:
-      - lambda: |-
-          id(output_id)=id(Output_${name_zone_8}_${pin_zone_8});
-          id(output_name) = "${name_zone_8} OFF";
-          id(press_button).press();
+      - script.execute:
+          id: press
+          idx: 15
+          label: "${name_zone_8} OFF"
+          want: 0
     lambda: return id(zone_8).state;
        
 
-external_components:
-  - source: github://nevilth/actron-air-esphome
-    components: [actron_air_esphome]
-    refresh: 0s
-
 #external_components:
-#  - source:
-#      type: local
-#      path: components
+#  - source: github://nevilth/actron-air-esphome@${component_ref}
 #    components: [actron_air_esphome]
 #    refresh: 0s
+
+external_components:
+  - source:
+      type: local
+      path: components
+    components: [actron_air_esphome]
+    refresh: 0s
 
 actron_air_esphome:
   id: actron_air_esphome_1
@@ -634,8 +726,10 @@ sensor:
       id: status_count
       icon: mdi:information-outline
       disabled_by_default: true
-  
+
+  # Optional room sensor. Remove with "- id: !remove sht4x_sensor" if not fitted.
   - platform: sht4x
+    id: sht4x_sensor
     precision: High
     heater_max_duty: 0
     temperature:
@@ -647,14 +741,14 @@ sensor:
       icon: mdi:water-percent
       accuracy_decimals: 0
     update_interval: 60s
-  
+
   - platform: wifi_signal # Reports the WiFi signal strength/RSSI in dB
     name: "WiFi Signal dB"
     id: wifi_signal_db
     disabled_by_default: true
     update_interval: 60s
     entity_category: "diagnostic"
-  
+
   - platform: copy # Reports the WiFi signal strength in %
     source_id: wifi_signal_db
     name: "WiFi Signal Percent"
@@ -664,7 +758,7 @@ sensor:
     unit_of_measurement: "Signal %"
     entity_category: "diagnostic"
     device_class: ""
-   
+
 text_sensor:
   - platform: actron_air_esphome
     bit_string:
@@ -679,43 +773,51 @@ text_sensor:
     name: "Fan Mode"
     update_interval: 1s
     lambda: |-
-      std::string current_fan = "";
-      if(id(fan_high).state and id(fan_mid).state and id(fan_low).state) {
-        current_fan="ESP";
-      } else if (id(fan_mid).state and !id(fan_cont).state) {
-        current_fan="Medium";
-      } else if (id(fan_low).state and !id(fan_cont).state) {
-        current_fan="Low";
-      } else if (id(fan_high).state and id(fan_cont).state) {
-        current_fan="High Cont";
-      } else if (id(fan_mid).state and id(fan_cont).state) {
-        current_fan="Medium Cont";
-      } else if (id(fan_low).state and id(fan_cont).state) {
-        current_fan="Low Cont";
+      const bool high = id(fan_high).state;
+      const bool mid = id(fan_mid).state;
+      const bool low = id(fan_low).state;
+      std::string current_fan;
+      if (high && mid && low) {
+        current_fan = "ESP";
       } else {
-        current_fan="Off";
+        if (high) {
+          current_fan = "High";
+        } else if (mid) {
+          current_fan = "Medium";
+        } else if (low) {
+          current_fan = "Low";
+        }
+        if (current_fan.empty()) {
+          current_fan = "Off";
+        } else if (id(fan_cont).state) {
+          current_fan += " Cont";
+        }
       }
-      if (current_fan.compare(id(prev_fan)) != 0) {
+      if (current_fan != id(prev_fan)) {
         id(prev_fan) = current_fan;
         return {current_fan};
       }
       return {};
-  
-  - platform: template  
+
+  # Operating mode. The entity name is kept as "Heat Mode" so existing
+  # entity IDs do not change.
+  - platform: template
     name: "Heat Mode"
     update_interval: 1s
     lambda: |-
-      std::string current_mode = "";
+      std::string current_mode;
       if (id(cool).state) {
-        current_mode="Cool";
+        current_mode = "Cool";
       } else if (id(heat).state) {
-        current_mode="Heat";
+        current_mode = "Heat";
       } else if (id(auto_mode).state) {
-        current_mode="Auto";
+        current_mode = "Auto";
+      } else if (id(fan_high).state || id(fan_mid).state || id(fan_low).state || id(fan_cont).state) {
+        current_mode = "Fan";
       } else {
-        current_mode="Off";
+        current_mode = "Off";
       }
-      if (current_mode.compare(id(prev_mode)) != 0) {
+      if (current_mode != id(prev_mode)) {
         id(prev_mode) = current_mode;
         return {current_mode};
       }
@@ -739,15 +841,15 @@ text_sensor:
       name: DNS Address
     power_save_mode:
       disabled_by_default: true
-      name: Wifi Power Save Mode  
-  
+      name: Wifi Power Save Mode
+
   - platform: uptime
     name: Uptime
     disabled_by_default: true
     format:
       separator: " "
       days: "D"
-  
+
   - platform: version
     name: "ESPHome Version"
     disabled_by_default: true
@@ -794,28 +896,28 @@ binary_sensor:
       name: "Setpoint"
     zone_1:
       id: zone_1
-      name: "Zone 1"
+      name: "${name_zone_1}"
     zone_2:
       id: zone_2
-      name: "Zone 2"
+      name: "${name_zone_2}"
     zone_3:
       id: zone_3
-      name: "Zone 3"
+      name: "${name_zone_3}"
     zone_4:
       id: zone_4
-      name: "Zone 4"
+      name: "${name_zone_4}"
     zone_5:
       id: zone_5
-      name: "Zone 5"
+      name: "${name_zone_5}"
     zone_6:
       id: zone_6
-      name: "Zone 6"
+      name: "${name_zone_6}"
     zone_7:
       id: zone_7
-      name: "Zone 7"
+      name: "${name_zone_7}"
     zone_8:
       id: zone_8
-      name: "Zone 8"
+      name: "${name_zone_8}"
     inside:
       id: inside
       name: "Inside"
