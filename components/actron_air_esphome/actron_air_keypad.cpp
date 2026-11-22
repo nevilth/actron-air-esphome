@@ -463,16 +463,21 @@ namespace esphome {
       const bool inside = (inside_temp_ && !setpoint && get_pulse(LedIndex::ZONE_8));
 
       const std::string display_string = get_display_string();
+      display_esp_ = display_string == "E5P";
       if (lcd_string_) {
         lcd_string_->publish_state(display_string);
       }
 
       // If we are not displaying inside temps, we assume the display is showing
       // the setpoint temperature. Anything that is not a plausible temperature
-      // is skipped, so the sensor keeps its last good value.
-      if (setpoint_temp_ && !inside_temp_) {
+      // is skipped, so the sensor keeps its last good value. The climate
+      // entity reads display_setpoint_, which is NAN whenever the setpoint is
+      // not on the display (it never uses a stale value).
+      display_setpoint_ = NAN;
+      if (!inside_temp_) {
         const float value = get_setpoint_value(display_string);
-        if (!std::isnan(value)) {
+        display_setpoint_ = value;
+        if (setpoint_temp_ && !std::isnan(value)) {
           setpoint_temp_->publish_state(value);
         }
       }

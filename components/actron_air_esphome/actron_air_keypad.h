@@ -2,9 +2,12 @@
 
 #include <array>
 #include <atomic>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <string>
+
+#include "actron_climate_logic.h"
 
 #include "esphome/components/binary_sensor/binary_sensor.h"
 #include "esphome/components/sensor/sensor.h"
@@ -176,6 +179,27 @@ namespace esphome {
         }
         void set_inside_sensor(binary_sensor::BinarySensor *s) { inside_ = s; }
 
+        // Read-only view of the decoded keypad for the climate entity
+        // (actron_air_climate). Everything comes from the last accepted frame.
+        bool has_frame() const { return have_frame_; }
+        /// millis() of the newest complete frame (accepted or a repeat).
+        uint32_t last_frame_ms() const { return last_frame_ms_; }
+        actron_logic::Lights lights() const {
+          actron_logic::Lights l;
+          if (!have_frame_) return l;
+          l.cool = get_pulse(LedIndex::COOL);
+          l.heat = get_pulse(LedIndex::HEAT);
+          l.auto_mode = get_pulse(LedIndex::AUTO_MODE);
+          l.fan_low = get_pulse(LedIndex::FAN_LOW);
+          l.fan_mid = get_pulse(LedIndex::FAN_MID);
+          l.fan_high = get_pulse(LedIndex::FAN_HIGH);
+          l.fan_cont = get_pulse(LedIndex::FAN_CONT);
+          l.setpoint_shown = !std::isnan(display_setpoint_);
+          l.setpoint = l.setpoint_shown ? display_setpoint_ : 0.0f;
+          l.display_esp = display_esp_;
+          return l;
+        }
+
       private:
         static void IRAM_ATTR handle_interrupt(ActronAirKeypad *arg);
         void check_signal_();
@@ -210,6 +234,8 @@ namespace esphome {
         uint8_t match_count_{0};    // Times candidate_ has been seen in a row
         uint32_t status_count_{0};
         bool inside_temp_{false};   // Display is showing inside temperature, not the setpoint
+        float display_setpoint_{NAN}; // Setpoint on the display in the last frame, NAN if not shown
+        bool display_esp_{false};     // Display shows "E5P" (just after a Fan press to ESP / ESP Cont)
         uint32_t last_frame_ms_{0}; // millis() of the last complete frame
         bool signal_lost_{false};
 

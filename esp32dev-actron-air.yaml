@@ -20,6 +20,10 @@ substitutions:
   log_level: "INFO"            # use DEBUG while troubleshooting
   wifi_output_power: "8.5dB"   # low value suits C3 SuperMini boards; raise for others (max 20.5dB)
 
+  # Home Assistant sensor shown as the climate entity's current temperature
+  # (not used for control). Here: the mean of the room sensors.
+  indoor_temperature_entity: "sensor.indoor_average_temperature"
+
   # Git ref (tag, branch or commit) of the actron_air_esphome component.
   # Set this to a tag or commit hash for reproducible builds.
   component_ref: "main"
@@ -367,6 +371,90 @@ number:
     restore_value: false
     disabled_by_default: true
 
+  # Climate entity timing (brief 4.2). Device settings, disabled by default;
+  # kept over a reboot. Starting values; to be tuned in the phase 4 tests.
+  - platform: template
+    name: "Climate Settle Time (ms)"
+    id: climate_settle_ms
+    icon: mdi:timer-sand
+    entity_category: config
+    mode: box
+    min_value: 500
+    max_value: 10000
+    step: 100
+    unit_of_measurement: "ms"
+    initial_value: "1500"
+    optimistic: true
+    restore_value: true
+    disabled_by_default: true
+
+  - platform: template
+    name: "Climate Light Wait (s)"
+    id: climate_light_wait_s
+    icon: mdi:timer-sand
+    entity_category: config
+    mode: box
+    min_value: 1
+    max_value: 60
+    step: 1
+    unit_of_measurement: "s"
+    initial_value: "10"
+    optimistic: true
+    restore_value: true
+    disabled_by_default: true
+
+  - platform: template
+    name: "Climate Max Mode Presses"
+    id: climate_max_mode_presses
+    icon: mdi:counter
+    entity_category: config
+    mode: box
+    min_value: 1
+    max_value: 8
+    step: 1
+    initial_value: "4"
+    optimistic: true
+    restore_value: true
+    disabled_by_default: true
+
+  # How long a fan request waits for a fan light while cooling / heating. The
+  # fan lights are dark during the start sequence (66 s after power-on, phase
+  # 4) and when there is no demand; after this the fan is kept for the next
+  # request.
+  - platform: template
+    name: "Climate Fan Wait (s)"
+    id: climate_fan_wait_s
+    icon: mdi:timer-sand
+    entity_category: config
+    mode: box
+    min_value: 1
+    max_value: 180
+    step: 1
+    unit_of_measurement: "s"
+    initial_value: "90"
+    optimistic: true
+    restore_value: true
+    disabled_by_default: true
+
+  # How long Run must stay dark before the climate action stops showing
+  # heating / cooling. Run blinks about 255 ms on / off in the start sequence
+  # (phase 4, 21 Nov 2026); 3 s worked and about 1 s would do, so 1.5 s.
+  # Restored: a device that already has a value keeps it (set it in HA).
+  - platform: template
+    name: "Climate Run Hold (s)"
+    id: climate_run_hold_s
+    icon: mdi:timer-sand
+    entity_category: config
+    mode: box
+    min_value: 0
+    max_value: 120
+    step: 0.5
+    unit_of_measurement: "s"
+    initial_value: "1.5"
+    optimistic: true
+    restore_value: true
+    disabled_by_default: true
+
 # All keypad presses go through this script. "queued" mode means presses run
 # strictly one after another, each followed by a 1s settle time.
 #
@@ -693,21 +781,45 @@ switch:
     lambda: return id(zone_8).state;
        
 
-#external_components:
-#  - source: github://nevilth/actron-air-esphome@${component_ref}
-#    components: [actron_air_esphome]
-#    refresh: 0s
-
 external_components:
-  - source:
-      type: local
-      path: components
+  - source: github://nevilth/actron-air-esphome@${component_ref}
     components: [actron_air_esphome]
     refresh: 0s
+
+#external_components:
+#  - source:
+#      type: local
+#      path: components
+#    components: [actron_air_esphome]
+#    refresh: 0s
 
 actron_air_esphome:
   id: actron_air_esphome_1
   pin: ${gpio_status_pin}
+
+# Climate entity. It decides each press from the keypad lights and sends it
+# to the same queued "press" script as the buttons, one press at a time.
+climate:
+  - platform: actron_air_esphome
+    id: actron_climate
+    name: "Climate"
+    running: running_smoothed
+    current_temperature: indoor_temperature
+    settle_time: climate_settle_ms
+    light_wait: climate_light_wait_s
+    max_mode_presses: climate_max_mode_presses
+    fan_wait: climate_fan_wait_s
+    last_command:
+      name: "Last Command"
+    queue_busy: !lambda 'return id(press).is_running();'
+    on_press:
+      - script.execute:
+          id: press
+          idx: !lambda 'return x;'
+          label: !lambda |-
+            static const char *const names[] = {"Power", "Mode", "Fan", "Temp Up", "Temp Down"};
+            return std::string("Climate ") + ((x >= 0 && x < 5) ? names[x] : "?");
+          want: !lambda 'return want;'
 
 # Sensors from keypad status component
 sensor:
@@ -726,6 +838,13 @@ sensor:
       id: status_count
       icon: mdi:information-outline
       disabled_by_default: true
+
+  # Current temperature for the climate entity, from Home Assistant.
+  # Unavailable in HA = no current temperature; control does not use it.
+  - platform: homeassistant
+    id: indoor_temperature
+    entity_id: ${indoor_temperature_entity}
+    internal: true
 
   # Optional room sensor. Remove with "- id: !remove sht4x_sensor" if not fitted.
   - platform: sht4x
@@ -778,7 +897,7 @@ text_sensor:
       const bool low = id(fan_low).state;
       std::string current_fan;
       if (high && mid && low) {
-        current_fan = "ESP";
+        current_fan = id(fan_cont).state ? "ESP Cont" : "ESP";
       } else {
         if (high) {
           current_fan = "High";
@@ -921,3 +1040,15 @@ binary_sensor:
     inside:
       id: inside
       name: "Inside"
+
+  # Run light smoothed for the climate action: on at once, off only after Run
+  # has stayed dark for "Climate Run Hold". Internal; the raw Run stays as is.
+  - platform: template
+    id: running_smoothed
+    name: "Running"
+    internal: true
+    lambda: return id(run).state;
+    filters:
+      - delayed_off: !lambda |-
+          const float s = id(climate_run_hold_s).state;
+          return (std::isnan(s) || s < 0) ? 3000u : static_cast<uint32_t>(s * 1000.0f);
