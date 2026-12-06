@@ -10,8 +10,13 @@
 #include <cstdio>
 #include <cstring>
 
+#include "esphome/core/defines.h"
 #include "esphome/core/hal.h"
 #include "esphome/core/log.h"
+
+#ifdef USE_ESP32
+#include <esp_system.h>
+#endif
 
 namespace esphome {
   namespace actron_air_esphome {
@@ -33,6 +38,25 @@ namespace esphome {
       return std::fabs(a - b) > 0.04f;
     }
 
+    // Why the chip last started, as short text for Last Command and the log.
+    static const char *restart_reason() {
+#ifdef USE_ESP32
+      switch (esp_reset_reason()) {
+        case ESP_RST_POWERON: return "power-on";
+        case ESP_RST_BROWNOUT: return "brownout";
+        case ESP_RST_SW: return "software";
+        case ESP_RST_PANIC: return "panic";
+        case ESP_RST_INT_WDT:
+        case ESP_RST_TASK_WDT:
+        case ESP_RST_WDT: return "watchdog";
+        case ESP_RST_EXT: return "external";
+        case ESP_RST_DEEPSLEEP: return "deep sleep";
+        default: break;
+      }
+#endif
+      return "unknown reason";
+    }
+
     ActronAirClimate::ActronAirClimate() {
       this->set_supported_custom_fan_modes_static(CUSTOM_FAN_MODES, std::size(CUSTOM_FAN_MODES));
       this->target_temperature = NAN;
@@ -45,10 +69,14 @@ namespace esphome {
         return;
       }
       this->set_interval("climate_tick", TICK_MS, [this]() { this->tick_(); });
+      // Last Command is otherwise only set by a climate request, so HA would
+      // show "unknown" after every restart until the next command.
+      set_last_command_(std::string("ready: restarted (") + restart_reason() + ")");
     }
 
     void ActronAirClimate::dump_config() {
       ESP_LOGCONFIG(TAG, "Actron Air Climate:");
+      ESP_LOGI(TAG, "  Restart reason: %s", restart_reason());
       ESP_LOGCONFIG(TAG, "  Current temperature: %s", current_temp_ ? "from sensor" : "none");
       ESP_LOGCONFIG(TAG, "  Running signal: %s", running_ ? "yes" : "none");
       const actron_logic::Settings s = settings_();

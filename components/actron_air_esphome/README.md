@@ -34,4 +34,21 @@ system: it reads the keypad display line (mode, fan and zone lights, the
 | `actron_air_climate.*`, `climate.py` | Climate platform |
 | `LICENSE` | John Ferlito's MIT licence |
 
+## Last Command
+
+The `last_command` text sensor of the climate platform shows the latest
+climate request and its outcome:
+
+- `busy: <target>` while a request is being worked on;
+- `ok: <mode> ... (<n> presses, <s> s)` when the lights show the target,
+  with any setpoint or fan saved for the next start;
+- `failed: <why> (<n> presses, <s> s)` when it gave up.
+
+At boot (4 Dec 2026), before any request, it shows
+`ready: restarted (<reason>)`, so HA never shows "unknown" after a restart.
+The reason comes from the ESP32's reset reason: `power-on`, `brownout`,
+`software` (an OTA install or a restart from HA), `panic`, `watchdog`,
+`external`, `deep sleep`, or `unknown reason`. The same reason is logged at
+INFO by `dump_config`. Nothing is pressed at boot.
+
 Unit tests: `tests/run-actron-tests.sh` from the esphome repo root.
