@@ -94,6 +94,63 @@ const char *button_name(Button b) {
   return "?";
 }
 
+const char *raw_press_cancel_name(int idx) {
+  static const char *const names[] = {"Power", "Mode", "Fan", "Temp Up", "Temp Down",
+                                      "Timer", "Timer Up", "Timer Down"};
+  if (idx < 0 || idx > 7) return nullptr;
+  return names[idx];
+}
+
+Change compare_seen(const Seen &before, const Seen &after) {
+  Change c;
+  c.mode = before.mode != after.mode;
+  c.fan = before.fan != Fan::NONE && after.fan != Fan::NONE && before.fan != after.fan;
+  if (before.sp_known && after.sp_known) {
+    c.sp_up = after.sp > before.sp + 0.04f;
+    c.sp_down = after.sp < before.sp - 0.04f;
+  }
+  return c;
+}
+
+bool press_explains(Button b, const Seen &before, const Seen &after, const Change &c) {
+  switch (b) {
+    case Button::POWER:
+      return !c.sp_up && !c.sp_down;
+    case Button::MODE:
+      // Mode cycles cool / heat / auto (and may leave fan-only) and may change
+      // the fan. It never switches the unit on or off, and never moves the
+      // setpoint: cool -> heat kept 22.0 (7 Dec 09:11), heat -> cool kept 23.0
+      // (22 Nov), so the setpoint is shared across modes (Nevil, 7 Dec 2026).
+      if (c.sp_up || c.sp_down) return false;
+      return !(c.mode && (before.mode == Mode::OFF || after.mode == Mode::OFF));
+    case Button::FAN:
+      return !c.mode && !c.sp_up && !c.sp_down;
+    case Button::TEMP_UP:
+      return !c.mode && !c.fan && !c.sp_down;
+    case Button::TEMP_DOWN:
+      return !c.mode && !c.fan && !c.sp_up;
+  }
+  return false;
+}
+
+bool power_press_explains(bool turning_on, const Seen &before, const Seen &after, const Change &c) {
+  // Power never moves the setpoint (23.0 before and after power-on, 7 Dec
+  // 09:05 and 09:11). A wall Temp press 3 s after our power-on (09:11:08)
+  // was missed while this allowed it (Nevil, 7 Dec 2026).
+  if (c.sp_up || c.sp_down) return false;
+  if (!c.mode) return true;
+  if (turning_on) return after.mode != Mode::OFF;
+  return before.mode != Mode::OFF;
+}
+
+const char *guess_button(const Seen &before, const Seen &after, const Change &c) {
+  if (c.mode) return (before.mode == Mode::OFF || after.mode == Mode::OFF) ? "Power" : "Mode";
+  if (c.fan) return "Fan";
+  if (c.sp_up) return "Temp Up";
+  if (c.sp_down) return "Temp Down";
+  return "change";
+}
+
 float clamp_setpoint(float c) {
   if (std::isnan(c)) return SETPOINT_MIN;
   if (c < SETPOINT_MIN) c = SETPOINT_MIN;
@@ -124,6 +181,9 @@ void CommandMachine::request(const Target &t, uint32_t now_ms) {
     presses_ = 0;
     report_start_ms_ = now_ms;
     replaced_.clear();
+    // The watch starts from the lights at the first step.
+    base_valid_ = false;
+    cand_valid_ = false;
   }
 
   // Start from the pending target (or what was kept for the next start) and
@@ -152,6 +212,10 @@ void CommandMachine::request(const Target &t, uint32_t now_ms) {
 
 Action CommandMachine::step(const Lights &l, const Inputs &in) {
   if (!active_) return Action{};
+
+  // A manual change wins over the request (Nevil, 7 Dec 2026).
+  const Action w = watch_(l, in);
+  if (w.kind != ActionKind::IDLE) return w;
 
   if (!at_or_after(start_ms_ + settings_.command_timeout_ms, in.now_ms)) {
     std::string why = "timed out after " + std::to_string(settings_.command_timeout_ms / 1000) + " s";
@@ -345,13 +409,18 @@ bool CommandMachine::power_recent_(const Inputs &in) const {
 Action CommandMachine::power_press_(Button b, int want, const Inputs &in) {
   power_ever_ = true;
   last_power_ms_ = in.now_ms;
-  return press_(b, want);
+  Action a = press_(b, want);
+  // Power, or Fan from off: switches the unit on or off, so it explains any
+  // change except one the other way, for longer (the light wait).
+  open_window_(b, true, want != WANT_OFF);
+  return a;
 }
 
 Action CommandMachine::press_(Button b, int want) {
   pressed_ = true;
   idle_valid_ = false;
   presses_++;
+  open_window_(b, false, false);
   Action a;
   a.kind = ActionKind::PRESS;
   a.button = b;
@@ -414,6 +483,123 @@ Action CommandMachine::finish_ok_(const Lights &l, const Inputs &in, bool fan_un
   Action a;
   a.kind = ActionKind::DONE;
   a.text = text;
+  return a;
+}
+
+void CommandMachine::open_window_(Button b, bool power_type, bool turning_on) {
+  Window &w = windows_[static_cast<int>(b)];
+  w.open = true;
+  w.end_set = false;
+  w.power_type = power_type;
+  w.turning_on = turning_on;
+  w.end_ms = 0;
+}
+
+Action CommandMachine::watch_(const Lights &l, const Inputs &in) {
+  // Explanation windows: a press is in flight until the queue is idle, then
+  // settling for 2 x settle (plus the light wait for Power / Fan from off).
+  for (Window &w : windows_) {
+    if (!w.open) continue;
+    if (!w.end_set) {
+      if (in.queue_idle) {
+        w.end_set = true;
+        w.end_ms = in.now_ms + 2 * settings_.settle_ms + (w.power_type ? settings_.light_wait_ms : 0);
+      }
+    } else if (at_or_after(in.now_ms, w.end_ms)) {
+      w.open = false;
+    }
+  }
+
+  const Mode m = decode_mode(l);
+  // Two mode lights: an in-between frame, judged by the next one.
+  if (m == Mode::UNKNOWN) return cand_valid_ ? wait_() : Action{};
+
+  // What the lights show now. A fan pattern that is not a known speed keeps
+  // the last one; no fan light forgets it (start sequence, no demand: the
+  // fan lights come and go on their own). A hidden setpoint keeps the last.
+  Seen cur;
+  cur.mode = m;
+  const Fan f = decode_fan(l);
+  if (f == Fan::UNKNOWN) {
+    cur.fan = base_valid_ ? base_.fan : Fan::NONE;
+  } else {
+    cur.fan = f;
+  }
+  if (l.setpoint_shown) {
+    cur.sp_known = true;
+    cur.sp = l.setpoint;
+  } else if (base_valid_) {
+    cur.sp_known = base_.sp_known;
+    cur.sp = base_.sp;
+  }
+
+  if (!base_valid_) {
+    base_ = cur;
+    base_valid_ = true;
+    cand_valid_ = false;
+    return Action{};
+  }
+
+  const Change c = compare_seen(base_, cur);
+  if (!c.any()) {
+    base_ = cur;
+    cand_valid_ = false;
+    return Action{};
+  }
+
+  // Explained if every part of the change is explained by one of our own
+  // presses still in its window (two windows can overlap).
+  auto part_explained = [&](const Change &part) {
+    for (int i = 0; i < 5; i++) {
+      const Window &w = windows_[i];
+      if (!w.open) continue;
+      const bool ok = w.power_type ? power_press_explains(w.turning_on, base_, cur, part)
+                                   : press_explains(static_cast<Button>(i), base_, cur, part);
+      if (ok) return true;
+    }
+    return false;
+  };
+  // The parts no press explains; the cancel names the button from these
+  // (our Mode press plus a wall Temp Down is "Temp Down", not "Mode").
+  Change open;
+  if (c.mode) { Change p; p.mode = true; open.mode = !part_explained(p); }
+  if (c.fan) { Change p; p.fan = true; open.fan = !part_explained(p); }
+  if (c.sp_up) { Change p; p.sp_up = true; open.sp_up = !part_explained(p); }
+  if (c.sp_down) { Change p; p.sp_down = true; open.sp_down = !part_explained(p); }
+
+  if (!open.any()) {
+    // A new mode may have its own setpoint: forget the old one until shown.
+    if (c.mode && !l.setpoint_shown) cur.sp_known = false;
+    base_ = cur;
+    cand_valid_ = false;
+    return Action{};
+  }
+
+  if (!cand_valid_) {
+    cand_valid_ = true;
+    cand_since_ms_ = in.now_ms;
+  }
+  if (at_or_after(in.now_ms, cand_since_ms_ + settings_.manual_confirm_ms)) {
+    return cancel_(guess_button(base_, cur, open), "keypad");
+  }
+  return wait_();
+}
+
+Action CommandMachine::raw_press(int idx, const char *source) {
+  const char *name = raw_press_cancel_name(idx);
+  if (!active_ || name == nullptr) return Action{};
+  return cancel_(name, source);
+}
+
+Action CommandMachine::cancel_(const char *button, const char *source) {
+  Action a;
+  a.kind = ActionKind::CANCELLED;
+  a.text = std::string("cancelled: manual ") + button + " press (" + source + ") - wanted " + describe_target(target_);
+  active_ = false;
+  target_ = Target{};
+  carry_ = Target{};
+  cand_valid_ = false;
+  base_valid_ = false;
   return a;
 }
 

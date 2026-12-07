@@ -175,8 +175,15 @@ mdns:
 
 captive_portal:
 
+# Internal entities (Power, the keypad buttons) are not served here either.
+# Login from secrets.yaml (web_username, web_password).
 web_server:
   port: 80
+  include_internal: false
+  auth:
+    type: digest
+    username: !secret web_username
+    password: !secret web_password
 
 # I2C bus for MCP4725 DAC
 i2c:
@@ -467,6 +474,11 @@ number:
 #          0 = press only if the power/zone is currently ON
 #         The state is checked when the press runs, so repeated or queued
 #         commands cannot toggle the unit back the wrong way.
+#
+# A press that did not come from the climate entity (the climate's labels
+# start "Climate ") cancels an active climate request when it enters the
+# script, even if it is then skipped: the person wins (Nevil, 7 Dec 2026).
+# Power, Mode, Fan, Temp and Timer presses do; zone presses do not.
 script:
   - id: press
     mode: queued
@@ -476,6 +488,8 @@ script:
       label: string
       want: int
     then:
+      - lambda: |-
+          if (label.rfind("Climate ", 0) != 0) id(actron_climate).raw_press(idx);
       - if:
           condition:
             lambda: |-
@@ -521,10 +535,13 @@ script:
                 level: INFO
 
 
-# Button controls
+# Button controls. The keypad buttons are internal (7 Dec 2026, Nevil): HA
+# uses the climate entity only, and a raw press would cancel a climate
+# request anyway. They stay usable inside the firmware.
 button:
   - platform: template
     name: "${name_fan}"
+    internal: true
     icon: mdi:fan
     on_press:
       - script.execute:
@@ -535,6 +552,7 @@ button:
 
   - platform: template
     name: "${name_mode}"
+    internal: true
     icon: mdi:air-conditioner
     on_press:
       - script.execute:
@@ -545,6 +563,7 @@ button:
 
   - platform: template
     name: "${name_temp_up}"
+    internal: true
     icon: mdi:thermometer-plus
     on_press:
       - script.execute:
@@ -555,6 +574,7 @@ button:
 
   - platform: template
     name: "${name_temp_down}"
+    internal: true
     icon: mdi:thermometer-minus
     on_press:
       - script.execute:
@@ -565,6 +585,7 @@ button:
 
   - platform: template
     name: "${name_timer}"
+    internal: true
     icon: mdi:timer
     on_press:
       - script.execute:
@@ -575,6 +596,7 @@ button:
 
   - platform: template
     name: "${name_timer_up}"
+    internal: true
     icon: mdi:timer-plus
     on_press:
       - script.execute:
@@ -585,6 +607,7 @@ button:
 
   - platform: template
     name: "${name_timer_down}"
+    internal: true
     icon: mdi:timer-minus
     on_press:
       - script.execute:
@@ -605,12 +628,14 @@ button:
     name: "Restart (Safe Mode)"
     disabled_by_default: true
   
-# Power and zone control switches
+# Power and zone control switches. Power is internal (7 Dec 2026, Nevil):
+# the press script still reads its state for "want"; the zones stay in HA.
 switch:
   - platform: template
     icon: mdi:power
     id: power
     name: "${name_power}"
+    internal: true
     restore_mode: DISABLED
     turn_on_action:
       - script.execute:

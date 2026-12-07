@@ -69,9 +69,38 @@ namespace esphome {
         return;
       }
       this->set_interval("climate_tick", TICK_MS, [this]() { this->tick_(); });
+      restore_fan_mode_();
       // Last Command is otherwise only set by a climate request, so HA would
       // show "unknown" after every restart until the next command.
       set_last_command_(std::string("ready: restarted (") + restart_reason() + ")");
+    }
+
+    // HA shows a climate with no fan mode as "on" (the API's 0), which is not
+    // one of this entity's modes. So the fan mode last read from the lights
+    // is kept in flash and shown after a restart until a fan light is read
+    // (7 Dec 2026, Nevil). Only the fan is taken from the saved state: mode
+    // and setpoint always come from the lights. Loading also starts the
+    // saving, which ESPHome's publish_state() then does on every publish
+    // (written to flash only when mode, setpoint or fan change).
+    void ActronAirClimate::restore_fan_mode_() {
+      const auto saved = this->restore_state_();
+      if (!saved.has_value()) {
+        ESP_LOGI(TAG, "No saved fan mode (first start)");
+        return;
+      }
+      if (saved->uses_custom_fan_mode) {
+        if (saved->custom_fan_mode < std::size(CUSTOM_FAN_MODES)) {
+          this->set_custom_fan_mode_(CUSTOM_FAN_MODES[saved->custom_fan_mode]);
+          ESP_LOGI(TAG, "Fan mode restored: %s", CUSTOM_FAN_MODES[saved->custom_fan_mode]);
+        }
+        return;
+      }
+      const climate::ClimateFanMode f = saved->fan_mode;
+      // A save made before any fan light was read holds 0 ("on"): not ours.
+      if (this->get_traits().supports_fan_mode(f)) {
+        this->set_fan_mode_(f);
+        ESP_LOGI(TAG, "Fan mode restored: %s", LOG_STR_ARG(climate::climate_fan_mode_to_string(f)));
+      }
     }
 
     void ActronAirClimate::dump_config() {
@@ -160,6 +189,13 @@ namespace esphome {
       // unit does, not when the request arrives.
     }
 
+    void ActronAirClimate::raw_press(int idx) {
+      const actron_logic::Action a = machine_.raw_press(idx, "HA");
+      if (a.kind != ActionKind::CANCELLED) return;
+      ESP_LOGW(TAG, "Climate %s", a.text.c_str());
+      set_last_command_(a.text);
+    }
+
     actron_logic::Settings ActronAirClimate::settings_() const {
       actron_logic::Settings s;  // defaults are the fallbacks
       auto valid = [](number::Number *n) { return n != nullptr && n->has_state() && !std::isnan(n->state); };
@@ -204,6 +240,7 @@ namespace esphome {
           set_last_command_(a.text);
           break;
         case ActionKind::FAILED:
+        case ActionKind::CANCELLED:
           ESP_LOGW(TAG, "Climate %s", a.text.c_str());
           set_last_command_(a.text);
           break;

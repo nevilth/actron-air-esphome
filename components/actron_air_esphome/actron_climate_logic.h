@@ -70,6 +70,49 @@ const char *mode_name(Mode m);  // "off", "cool", "heat", "auto", "fan_only", "u
 const char *fan_name(Fan f);    // "none", "low", "medium", "high", "esp", "low cont", ...
 const char *button_name(Button b);
 
+// Press-script buttons a raw press of which cancels an active climate
+// request: 0..7 (Power, Mode, Fan, Temp Up, Temp Down, Timer, Timer Up,
+// Timer Down). Zones (8..15) do not conflict with a request. nullptr if idx
+// is not one of them.
+const char *raw_press_cancel_name(int idx);
+
+// What the lights showed, as far as the cancel check needs it. Fan is NONE
+// while no single known fan pattern is lit; setpoint only counts if sp_known.
+struct Seen {
+  Mode mode{Mode::OFF};
+  Fan fan{Fan::NONE};
+  bool sp_known{false};
+  float sp{0.0f};
+};
+
+// A difference between two Seen.
+struct Change {
+  bool mode{false};   // mode differs (either way)
+  bool fan{false};    // fan speed differs, both a known speed
+  bool sp_up{false};  // setpoint went up, both known
+  bool sp_down{false};
+  bool any() const { return mode || fan || sp_up || sp_down; }
+};
+
+Change compare_seen(const Seen &before, const Seen &after);
+
+// True if a press of b could cause this change ("a change our own press
+// explains must never cancel"). Power explains anything but a setpoint move;
+// Mode a mode change between running modes and a fan change (never on / off,
+// never the setpoint: shared across modes, seen 22 Nov and 7 Dec 2026); Fan
+// only a fan change; Temp Up / Down only a setpoint move their own way.
+bool press_explains(Button b, const Seen &before, const Seen &after, const Change &c);
+
+// The same for a press that switches the unit on (Power want on, or Fan from
+// off) or off: it explains mode and fan changes while the unit comes up or
+// goes down, except a change the other way (going off after a power-on press,
+// coming on after a power-off press), and never a setpoint move.
+bool power_press_explains(bool turning_on, const Seen &before, const Seen &after, const Change &c);
+
+// The button a person most likely pressed for an unexplained change:
+// "Power", "Mode", "Fan", "Temp Up", "Temp Down", or "change".
+const char *guess_button(const Seen &before, const Seen &after, const Change &c);
+
 // Clamps to 16.0..30.0 and rounds to the nearest 0.5.
 float clamp_setpoint(float c);
 
@@ -98,6 +141,10 @@ struct Settings {
   // Whole command; a guard only. Worst case about 230 s: power wait, fan
   // wait, 10 Fan presses at up to 5 s ("E5P") and 28 Temp presses at 3 s.
   uint32_t command_timeout_ms{300000};
+  // An unexplained light change must last this long (5 frames) before it
+  // cancels the request, so a one-frame glitch never does. Nothing is
+  // pressed meanwhile.
+  uint32_t manual_confirm_ms{1000};
 };
 
 struct Inputs {
@@ -106,13 +153,14 @@ struct Inputs {
   uint32_t last_frame_ms{0};   // time the newest complete keypad frame arrived
 };
 
-enum class ActionKind : uint8_t { IDLE, WAIT, PRESS, DONE, FAILED };
+// CANCELLED: a manual change ("the person wins", Nevil 7 Dec 2026).
+enum class ActionKind : uint8_t { IDLE, WAIT, PRESS, DONE, FAILED, CANCELLED };
 
 struct Action {
   ActionKind kind{ActionKind::IDLE};
   Button button{Button::POWER};
   int want{WANT_ALWAYS};
-  std::string text;  // DONE / FAILED: the Last Command text
+  std::string text;  // DONE / FAILED / CANCELLED: the Last Command text
 };
 
 class CommandMachine {
@@ -129,7 +177,17 @@ class CommandMachine {
   // Call often (every loop or every 100 ms). Presses at most one button per
   // call and only when the queue is idle, the settle time has passed and a
   // keypad frame newer than that has arrived.
+  //
+  // While a request is active it also watches the lights every call. A
+  // change that none of its own recent presses explains (press_explains),
+  // lasting manual_confirm_ms, cancels the request (wall keypad press).
   Action step(const Lights &l, const Inputs &in);
+
+  // A press-script press that did not come from the climate entity (idx as
+  // in the script). If a request is active and idx is one of
+  // raw_press_cancel_name's buttons, cancels it and returns CANCELLED;
+  // otherwise IDLE and nothing changes.
+  Action raw_press(int idx, const char *source);
 
   bool active() const { return active_; }
   const Target &target() const { return target_; }
@@ -137,6 +195,12 @@ class CommandMachine {
   const Target &carried() const { return carry_; }
 
  private:
+  // Cancel the request: no more presses, target and carry cleared.
+  Action cancel_(const char *button, const char *source);
+  // Watch the lights for a manual change; CANCELLED, WAIT (a change is
+  // being confirmed) or IDLE (go on).
+  Action watch_(const Lights &l, const Inputs &in);
+  void open_window_(Button b, bool power_type, bool turning_on);
   Action decide_(const Lights &l, const Inputs &in);
   Action press_(Button b, int want);
   Action wait_() const;
@@ -180,6 +244,25 @@ class CommandMachine {
   int temp_presses_{0};
   int temp_limit_{-1};           // set on the first read of the setpoint
   int wake_presses_{0};
+
+  // Manual-change watch. base_ is what the lights showed last, after every
+  // change that was explained; it is set afresh on the first step of a new
+  // request (a replacing request keeps it).
+  bool base_valid_{false};
+  Seen base_{};
+  // One explanation window per button pressed by the machine: open from the
+  // press, through the queue running it, until the queue has been idle for
+  // 2 x settle (plus the light wait for Power or Fan from off).
+  struct Window {
+    bool open{false};
+    bool end_set{false};
+    bool power_type{false};  // Power, or Fan from off
+    bool turning_on{false};  // power_type: towards on (else towards off)
+    uint32_t end_ms{0};
+  };
+  Window windows_[5]{};
+  bool cand_valid_{false};       // an unexplained change is being confirmed
+  uint32_t cand_since_ms_{0};
 };
 
 }  // namespace actron_logic

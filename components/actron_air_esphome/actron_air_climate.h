@@ -53,11 +53,17 @@ namespace esphome {
 
         template<typename F> void add_on_press_callback(F &&f) { press_callback_.add(std::forward<F>(f)); }
 
+        // Called by the YAML press script for every press that did not come
+        // from this entity (idx as in the script). Power, Mode, Fan, Temp and
+        // Timer presses cancel an active request; zones do not.
+        void raw_press(int idx);
+
       protected:
         climate::ClimateTraits traits() override;
         void control(const climate::ClimateCall &call) override;
 
         void tick_();
+        void restore_fan_mode_();
         void publish_from_lights_(const actron_logic::Lights &l);
         void set_last_command_(const std::string &text);
         actron_logic::Settings settings_() const;
